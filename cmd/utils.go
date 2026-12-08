@@ -29,6 +29,7 @@ import (
     "fmt"
     "io"
     "net/http"
+    "net/url"
     "os"
     "os/exec"
     "path/filepath"
@@ -110,7 +111,7 @@ func downloadFromGCS(ctx context.Context, bucketName string, objectName string, 
     // Create a new storage client with Application Default Credentials.
     client, err := storage.NewClient(ctx)
     if err != nil {
-        return fmt.Errorf("failed to create storage client: %w", err)
+        return fmt.Errorf("failed to create storage client with Application Default Credentials (run 'gcloud auth application-default login' or set GOOGLE_APPLICATION_CREDENTIALS): %w", err)
     }
     // Close the client.
     defer client.Close()
@@ -134,15 +135,58 @@ func downloadFromGCS(ctx context.Context, bucketName string, objectName string, 
     return nil
 }
 
+func isForbiddenError(err error) bool {
+    var apiErr *googleapi.Error
+    return errors.As(err, &apiErr) && apiErr.Code == http.StatusForbidden
+}
+
 // shouldFallbackToStandard reports whether a premium metadata fetch error
 // should fall back to the standard metadata bucket (missing object or no
 // access to the premium bucket).
 func shouldFallbackToStandard(err error) bool {
-    if errors.Is(err, storage.ErrObjectNotExist) {
-        return true
+    return errors.Is(err, storage.ErrObjectNotExist) || isForbiddenError(err)
+}
+
+// resolveStandardMetadataError resolves an error from the standard metadata
+// bucket after falling back from the premium bucket.
+func resolveStandardMetadataError(premiumErr, standardErr error) (notBuilt bool, err error) {
+    if errors.Is(standardErr, storage.ErrObjectNotExist) {
+        return true, nil
     }
+    if errors.Is(premiumErr, storage.ErrObjectNotExist) && isForbiddenError(standardErr) {
+        return true, nil
+    }
+    return false, formatMetadataError(standardErr)
+}
+
+// formatMetadataError returns a concise, tier-neutral error message for
+// metadata lookup failures without raw XML bodies or single-tier bucket names.
+func formatMetadataError(err error) error {
     var apiErr *googleapi.Error
-    return errors.As(err, &apiErr) && apiErr.Code == http.StatusForbidden
+    if errors.As(err, &apiErr) {
+        switch apiErr.Code {
+        case http.StatusUnauthorized:
+            return fmt.Errorf("authentication failed (HTTP 401) accessing Assured OSS metadata: check your Application Default Credentials (run 'gcloud auth application-default login' or set GOOGLE_APPLICATION_CREDENTIALS)")
+        case http.StatusForbidden:
+            return fmt.Errorf("permission denied (HTTP 403) accessing Assured OSS metadata buckets (%s, %s): verify your Application Default Credentials are authorized for Assured OSS", metadataBuckets[0], metadataBuckets[1])
+        default:
+            if status := http.StatusText(apiErr.Code); status != "" {
+                return fmt.Errorf("failed to fetch Assured OSS metadata (HTTP %d %s)", apiErr.Code, status)
+            }
+            return fmt.Errorf("failed to fetch Assured OSS metadata (HTTP %d)", apiErr.Code)
+        }
+    }
+    if errors.Is(err, context.Canceled) {
+        return fmt.Errorf("failed to fetch Assured OSS metadata: %w", context.Canceled)
+    }
+    if errors.Is(err, context.DeadlineExceeded) {
+        return fmt.Errorf("failed to fetch Assured OSS metadata: %w", context.DeadlineExceeded)
+    }
+    var urlErr *url.Error
+    if errors.As(err, &urlErr) {
+        return fmt.Errorf("failed to fetch Assured OSS metadata: %w (check your network connection and Application Default Credentials)", urlErr.Err)
+    }
+    return err
 }
 
 func unzipFile(zipFile, destDir string) error {
