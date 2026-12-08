@@ -35,6 +35,7 @@ import (
     "strings"
 
     "cloud.google.com/go/storage"
+    "google.golang.org/api/googleapi"
     )
 
 const rootCertURL = "https://privateca-content-6333d504-0000-2df7-afd6-30fd38154590.storage.googleapis.com/a2c725a592f1d586f1f8/ca.crt"
@@ -109,28 +110,39 @@ func downloadFromGCS(ctx context.Context, bucketName string, objectName string, 
     // Create a new storage client with Application Default Credentials.
     client, err := storage.NewClient(ctx)
     if err != nil {
-        return fmt.Errorf("failed to create storage client: %v", err)
+        return fmt.Errorf("failed to create storage client: %w", err)
     }
     // Close the client.
     defer client.Close()
 
     reader, err := client.Bucket(bucketName).Object(objectName).NewReader(ctx)
     if err != nil {
-        return fmt.Errorf("failed to open object: %v", err)
+        return fmt.Errorf("failed to open object gs://%s/%s: %w", bucketName, objectName, err)
     }
     defer reader.Close()
 
     file, err := os.Create(filePath)
     if err != nil {
-        return fmt.Errorf("failed to create file: %v", err)
+        return fmt.Errorf("failed to create file: %w", err)
     }
     defer file.Close()
 
     if _, err := io.Copy(file, reader); err != nil {
-        return fmt.Errorf("failed to download the file: %v", err)
+        return fmt.Errorf("failed to download the file: %w", err)
     }
 
     return nil
+}
+
+// shouldFallbackToStandard reports whether a premium metadata fetch error
+// should fall back to the standard metadata bucket (missing object or no
+// access to the premium bucket).
+func shouldFallbackToStandard(err error) bool {
+    if errors.Is(err, storage.ErrObjectNotExist) {
+        return true
+    }
+    var apiErr *googleapi.Error
+    return errors.As(err, &apiErr) && apiErr.Code == http.StatusForbidden
 }
 
 func unzipFile(zipFile, destDir string) error {
