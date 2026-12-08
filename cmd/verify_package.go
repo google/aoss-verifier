@@ -17,7 +17,6 @@ package cmd
 import (
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -26,7 +25,6 @@ import (
 	"time"
 	"unicode"
 
-	"cloud.google.com/go/storage"
 	"github.com/spf13/cobra"
 )
 
@@ -174,9 +172,9 @@ func verifyPremiumPackage(cmd *cobra.Command, opts packageVerificationOptions) e
 	jsonFile := filepath.Join(opts.destDir, fmt.Sprintf("%s_%s_%s_metadata.json", opts.language, opts.packageID, opts.version))
 	if err := downloadFromGCS(cmd.Context(), metadataBuckets[0], obj, jsonFile); err != nil {
 		if !shouldFallbackToStandard(err) {
-			return err
+			return formatMetadataError(err)
 		}
-		return verifyStandardPackage(cmd, opts)
+		return verifyStandardPackage(cmd, opts, err)
 	} else {
 		cmd.Printf("File downloaded at %s\n", jsonFile)
 	}
@@ -187,7 +185,7 @@ func verifyPremiumPackage(cmd *cobra.Command, opts packageVerificationOptions) e
 	}
 	var jsonData *amalgamView
 	if err = json.Unmarshal(bytes, &jsonData); err != nil {
-		return verifyStandardPackage(cmd, opts)
+		return verifyStandardPackage(cmd, opts, nil)
 	}
 	suffix := ""
 
@@ -295,16 +293,17 @@ func verifyPremiumPackage(cmd *cobra.Command, opts packageVerificationOptions) e
 	return nil
 }
 
-func verifyStandardPackage(cmd *cobra.Command, opts packageVerificationOptions) error {
+func verifyStandardPackage(cmd *cobra.Command, opts packageVerificationOptions, premiumErr error) error {
 	// Authenticate to GCS and download metadata.
 	obj := fmt.Sprintf("%s/%s/%s/buildinfo.zip", opts.language, opts.packageID, opts.version)
 	zip := filepath.Join(opts.destDir, "buildinfo.zip")
 	if err := downloadFromGCS(cmd.Context(), metadataBuckets[1], obj, zip); err != nil {
-		if errors.Is(err, storage.ErrObjectNotExist) {
+		notBuilt, resolvedErr := resolveStandardMetadataError(premiumErr, err)
+		if notBuilt {
 			cmd.Printf("%s %s is not built by AOSS.\n", opts.packageID, opts.version)
 			return nil
 		}
-		return err
+		return resolvedErr
 	} else {
 		cmd.Printf("File downloaded at %s\n", zip)
 	}
