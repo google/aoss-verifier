@@ -140,35 +140,22 @@ func isForbiddenError(err error) bool {
     return errors.As(err, &apiErr) && apiErr.Code == http.StatusForbidden
 }
 
-// shouldFallbackToStandard reports whether a premium metadata fetch error
-// should fall back to the standard metadata bucket (missing object or no
-// access to the premium bucket).
-func shouldFallbackToStandard(err error) bool {
-    return errors.Is(err, storage.ErrObjectNotExist) || isForbiddenError(err)
-}
-
-// resolveStandardMetadataError resolves an error from the standard metadata
-// bucket after falling back from the premium bucket.
-func resolveStandardMetadataError(premiumErr, standardErr error) (notBuilt bool, err error) {
-    if errors.Is(standardErr, storage.ErrObjectNotExist) {
-        return true, nil
-    }
-    if errors.Is(premiumErr, storage.ErrObjectNotExist) && isForbiddenError(standardErr) {
-        return true, nil
-    }
-    return false, formatMetadataError(standardErr)
-}
-
-// formatMetadataError returns a concise, tier-neutral error message for
-// metadata lookup failures without raw XML bodies or single-tier bucket names.
-func formatMetadataError(err error) error {
+// formatMetadataError returns a concise, actionable error message for
+// metadata lookup failures without raw XML bodies or unexpected bucket URLs.
+func formatMetadataError(err error, buckets ...string) error {
     var apiErr *googleapi.Error
     if errors.As(err, &apiErr) {
         switch apiErr.Code {
         case http.StatusUnauthorized:
             return fmt.Errorf("authentication failed (HTTP 401) accessing Assured OSS metadata: check your Application Default Credentials (run 'gcloud auth application-default login' or set GOOGLE_APPLICATION_CREDENTIALS)")
         case http.StatusForbidden:
-            return fmt.Errorf("permission denied (HTTP 403) accessing Assured OSS metadata buckets (%s, %s): verify your Application Default Credentials are authorized for Assured OSS", metadataBuckets[0], metadataBuckets[1])
+            if len(buckets) == 1 {
+                return fmt.Errorf("permission denied (HTTP 403) accessing Assured OSS metadata bucket %s: verify your Application Default Credentials are authorized for Assured OSS", buckets[0])
+            }
+            if len(buckets) > 1 {
+                return fmt.Errorf("permission denied (HTTP 403) accessing Assured OSS metadata buckets (%s): verify your Application Default Credentials are authorized for Assured OSS", strings.Join(buckets, ", "))
+            }
+            return fmt.Errorf("permission denied (HTTP 403) accessing Assured OSS metadata: verify your Application Default Credentials are authorized for Assured OSS")
         default:
             if status := http.StatusText(apiErr.Code); status != "" {
                 return fmt.Errorf("failed to fetch Assured OSS metadata (HTTP %d %s)", apiErr.Code, status)

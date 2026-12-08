@@ -247,7 +247,7 @@ func verifyStandardMetadata(cmd *cobra.Command, opts packageStandardMetadataOpti
 	zipFilePath := filepath.Join(opts.destDir, metadata)
 
 	if err := downloadFromGCS(cmd.Context(), metadataBuckets[1], ob, zipFilePath); err != nil {
-		return err
+		return formatMetadataError(err, metadataBuckets[1])
 	} else {
 		cmd.Printf("File downloaded at %s\n", zipFilePath)
 	}
